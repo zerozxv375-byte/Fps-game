@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>Mobile FPS Game</title>
+<style>
+body{margin:0;overflow:hidden;font-family:sans-serif;}
+#gameLayer{position:absolute;top:0;left:0;width:100%;height:100%;z-index:1;}
+#uiLayer{position:absolute;top:0;left:0;width:100%;height:100%;z-index:2;pointer-events:none;}
+#score,#hp{position:absolute;right:10px;padding:5px 10px;border-radius:5px;color:white;font-size:16px;background:rgba(0,0,0,0.5);pointer-events:auto;}
+#score{top:10px;}#hp{top:40px;}
+#crosshair{position:absolute;top:50%;left:50%;width:20px;height:20px;margin:-10px 0 0 -10px;pointer-events:none;}
+.line{position:absolute;background:white;}
+.horizontal{top:50%;left:0;width:100%;height:2px;margin-top:-1px;}
+.vertical{left:50%;top:0;width:2px;height:100%;margin-left:-1px;}
+#controls{position:absolute;bottom:10px;left:10px;width:150px;display:flex;flex-direction:column;gap:5px;pointer-events:auto;}
+.controlRow{display:flex;gap:5px;}
+.controlBtn{width:50px;height:50px;background:rgba(255,255,255,0.5);border-radius:50%;text-align:center;line-height:50px;font-size:24px;user-select:none;}
+#actionBtns{position:absolute;bottom:70px;right:10px;display:flex;flex-direction:column;gap:5px;pointer-events:auto;}
+.actionBtn{width:60px;height:60px;background:rgba(255,255,255,0.5);border-radius:50%;text-align:center;line-height:60px;font-size:24px;user-select:none;}
+#chatContainer{position:absolute;bottom:10px;right:10px;width:220px;display:flex;flex-direction:column;pointer-events:auto;}
+#chatMessages{background:rgba(0,0,0,0.5);color:white;padding:5px;border-radius:5px;font-size:14px;max-height:120px;overflow-y:auto;}
+#chatInputRow{display:flex;margin-top:5px;}
+#chatInput{flex:1;padding:5px;border-radius:5px;border:none;}
+#chatSend{padding:5px 10px;border-radius:5px;border:none;background:rgba(255,255,255,0.5);margin-left:5px;}
+</style>
+</head>
+<body>
+<div id="gameLayer"></div>
+<div id="uiLayer">
+  <div id="score">Score: 0</div>
+  <div id="hp">HP: 100</div>
+  <div id="crosshair"><div class="line horizontal"></div><div class="line vertical"></div></div>
+
+  <div id="controls">
+    <div class="controlRow"><div class="controlBtn" id="up">▲</div></div>
+    <div class="controlRow">
+      <div class="controlBtn" id="left">◀</div>
+      <div class="controlBtn" id="down">▼</div>
+      <div class="controlBtn" id="right">▶</div>
+    </div>
+  </div>
+
+  <div id="actionBtns">
+    <div class="actionBtn" id="jump">⇧</div>
+    <div class="actionBtn" id="shoot">●</div>
+  </div>
+
+  <div id="chatContainer">
+    <div id="chatMessages"></div>
+    <div id="chatInputRow">
+      <input type="text" id="chatInput" placeholder="메시지 입력">
+      <button id="chatSend">전송</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+<script>
+
+// ========================== Scene & Camera ==========================
+const container=document.getElementById('gameLayer');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xffcc99); // 노을
+
+const camera=new THREE.PerspectiveCamera(75,window.innerWidth/window.innerHeight,0.1,1000);
+camera.position.set(0,1.6,5);
+let targetCameraPos=camera.position.clone();
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.shadowMap.enabled=true;
+container.appendChild(renderer.domElement);
+
+// ========================== Light ==========================
+const sun=new THREE.DirectionalLight(0xffffff,1);
+sun.position.set(10,20,10);
+sun.castShadow=true;
+scene.add(sun);
+
+// ========================== Floor ==========================
+const floorTex=new THREE.TextureLoader().load('https://threejsfundamentals.org/threejs/resources/images/checker.png');
+floorTex.wrapS=THREE.RepeatWrapping;
+floorTex.wrapT=THREE.RepeatWrapping;
+floorTex.repeat.set(20,20);
+const floorMat=new THREE.MeshPhongMaterial({map:floorTex,color:0xffffff,shininess:30});
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(50,50),floorMat);
+floor.rotation.x=-Math.PI/2;
+floor.receiveShadow=true;
+scene.add(floor);
+
+// ========================== Walls ==========================
+const walls=[];
+function addWall(x,z,w,d,h){
+  const mat=new THREE.MeshPhongMaterial({color:0x888888});
+  const wall=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+  wall.position.set(x,h/2,z);
+  wall.castShadow=true; wall.receiveShadow=true;
+  scene.add(wall);
+  walls.push(wall);
+}
+addWall(0,-5,10,1,2);
+addWall(5,0,1,1,2);
+addWall(-5,0,1,1,2);
+
+// ========================== Clouds ==========================
+const cloudGroup=new THREE.Group();
+for(let i=0;i<5;i++){
+  const c=new THREE.Mesh(
+    new THREE.SphereGeometry(3+Math.random()*2,16,16),
+    new THREE.MeshLambertMaterial({color:0xffffff,transparent:true,opacity:0.5})
+  );
+  c.position.set(Math.random()*10-5,15+Math.random()*3,Math.random()*10-5);
+  cloudGroup.add(c);
+}
+scene.add(cloudGroup);
+
+// ========================== Enemies ==========================
+const enemies=[],enemyMeshes={};
+for(let i=0;i<5;i++){
+  const e={id:i,pos:new THREE.Vector3((Math.random()-0.5)*20,0.5,(Math.random()-0.5)*20),alive:true,attackTimer:0};
+  enemies.push(e);
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshPhongMaterial({color:0xff0000}));
+  mesh.position.copy(e.pos);
+  mesh.castShadow=true;
+  scene.add(mesh);
+  enemyMeshes[e.id]=mesh;
+}
+
+// ========================== Items ==========================
+const items=[];
+function spawnItem(pos){
+  const mesh=new THREE.Mesh(new THREE.SphereGeometry(0.3,8,8),new THREE.MeshPhongMaterial({color:0x00ff00}));
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  items.push({mesh,pos,clicked:false});
+}
+
+// ========================== Bullets ==========================
+const bullets=[];
+
+// ========================== Blood ==========================
+const bloodPatches=[];
+function createBloodPatch(pos){
+  const geom=new THREE.CircleGeometry(0.5,16);
+  const mat=new THREE.MeshBasicMaterial({color:0xff0000});
+  const mesh=new THREE.Mesh(geom,mat);
+  mesh.rotation.x=-Math.PI/2;
+  mesh.position.set(pos.x,0.01,pos.z);
+  scene.add(mesh);
+  bloodPatches.push(mesh);
+}
+
+// ========================== HP/Score ==========================
+let hp=100,score=0;
+let gunLevel=1;
+
+// ========================== Movement ==========================
+let move={forward:false,back:false,left:false,right:false};
+let isJumping=false,velocityY=0;
+const speed=0.6;      // 이동 속도 0.6
+const jumpForce=0.35;
+
+// ========================== Touch Controls ==========================
+['up','down','left','right'].forEach(dir=>{
+  const btn=document.getElementById(dir);
+  btn.addEventListener('touchstart',()=>{ move[dir==='up'?'forward':dir==='down'?'back':dir==='left'?'left':'right']=true; });
+  btn.addEventListener('touchend',()=>{ move[dir==='up'?'forward':dir==='down'?'back':dir==='left'?'left':'right']=false; });
+});
+document.getElementById('jump').addEventListener('touchstart',()=>{
+  if(!isJumping){ velocityY=jumpForce; isJumping=true; }
+});
+document.getElementById('shoot').addEventListener('touchstart',shoot);
+function shoot(){
+  const bullet=new THREE.Mesh(new THREE.SphereGeometry(0.05*gunLevel,6,6),new THREE.MeshBasicMaterial({color:0xff0000}));
+  bullet.position.copy(camera.position);
+  const dir=new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  bullet.velocity=dir.multiplyScalar(0.5);
+  bullets.push(bullet);
+  scene.add(bullet);
+}
+
+// ========================== Touch Look ==========================
+let prevTouch=null;
+renderer.domElement.addEventListener('touchstart',e=>{
+  prevTouch=e.touches[0];
+});
+renderer.domElement.addEventListener('touchmove',e=>{
+  if(prevTouch){
+    const deltaX=e.touches[0].clientX-prevTouch.clientX;
+    const deltaY=e.touches[0].clientY-prevTouch.clientY;
+    camera.rotation.y-=deltaX*0.002;
+    camera.rotation.x=Math.max(-0.4,Math.min(0.4,camera.rotation.x-deltaY*0.002));
+    prevTouch=e.touches[0];
+  }
+});
+renderer.domElement.addEventListener('touchend',()=>{ prevTouch=null; });
+
+// ========================== Collision ==========================
+function checkCollisions(pos){
+  let newPos=pos.clone();
+  walls.forEach(w=>{
+    const minX=w.position.x-w.geometry.parameters.width/2;
+    const maxX=w.position.x+w.geometry.parameters.width/2;
+    const minZ=w.position.z-w.geometry.parameters.depth/2;
+    const maxZ=w.position.z+w.geometry.parameters.depth/2;
+    if(newPos.x>minX && newPos.x<maxX && newPos.z>minZ && newPos.z<maxZ){
+      newPos=pos;
+    }
+  });
+  return newPos;
+}
+
+// ========================== Enemy AI ==========================
+function updateEnemies(){
+  enemies.forEach(e=>{
+    if(!e.alive) return;
+    const dirVec=camera.position.clone().sub(e.pos).normalize().multiplyScalar(0.02);
+    e.pos.add(dirVec);
+    enemyMeshes[e.id].position.copy(e.pos);
+    if(e.pos.distanceTo(camera.position)<1.5 && e.attackTimer>1){ 
+      hp=Math.max(0,hp-5); 
+      e.attackTimer=0; 
+    }
+    e.attackTimer+=1/60;
+  });
+}
+
+// ========================== Animate ==========================
+function animate(){
+  requestAnimationFrame(animate);
+
+  camera.position.lerp(targetCameraPos,0.1);
+
+  // 이동
+  const dir=new THREE.Vector3();
+  if(move.forward) dir.z-=speed;
+  if(move.back) dir.z+=speed;
+  if(move.left) dir.x-=speed;
+  if(move.right) dir.x+=speed;
+  const newPos=camera.position.clone().add(dir.applyEuler(camera.rotation));
+  targetCameraPos.copy(checkCollisions(newPos));
+
+  // 점프
+  velocityY-=0.015;
+  camera.position.y+=velocityY;
+  if(camera.position.y<1.6){camera.position.y=1.6; velocityY=0; isJumping=false;}
+
+  // 총알 이동 & 적 충돌
+  for(let i=bullets.length-1;i>=0;i--){
+    const b=bullets[i];
+    b.position.add(b.velocity);
+    enemies.forEach(e=>{
+      if(e.alive && b.position.distanceTo(e.pos)<0.6){
+        e.alive=false;
+        score+=1;
+        document.getElementById('score').innerText="Score: "+score;
+        scene.remove(b);
+        bullets.splice(i,1);
+        createBloodPatch(e.pos);
+        spawnItem(e.pos);
+      }
+    });
+  }
+
+  // 아이템 터치
+  items.forEach(item=>{
+    const screenPos=item.mesh.position.clone().project(camera);
+    const x=(screenPos.x+1)/2*window.innerWidth;
+    const y=(-screenPos.y+1)/2*window.innerHeight;
+    const dist=Math.hypot(window.touchX-x,window.touchY-y);
+    if(window.touching && dist<30 && !item.clicked){
+      gunLevel++;
+      item.clicked=true;
+      scene.remove(item.mesh);
+    }
+  });
+  window.touching=false;
+
+  updateEnemies();
+  document.getElementById('hp').innerText="HP: "+hp;
+
+  renderer.render(scene,camera);
+}
+animate();
+
+// ========================== Resize ==========================
+window.addEventListener('resize',()=>{
+  camera.aspect=window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+});
+
+// ========================== Chat ==========================
+const chatMessages=document.getElementById('chatMessages');
+const chatInput=document.getElementById('chatInput');
+const chatSend=document.getElementById('chatSend');
+function addChatMessage(text){
+  const div=document.createElement('div');
+  div.textContent=text;
+  chatMessages.appendChild(div);
+  if(chatMessages.childElementCount>5) chatMessages.removeChild(chatMessages.firstChild);
+  chatMessages.scrollTop=chatMessages.scrollHeight;
+}
+chatSend.addEventListener('click',()=>{
+  const msg=chatInput.value.trim();
+  if(msg!==""){
+    addChatMessage("나: "+msg);
+    chatInput.value="";
+    setTimeout(()=>{ addChatMessage("NPC: 괜찮아요!"); },300);
+  }
+});
+chatInput.addEventListener('keypress',e=>{ if(e.key==='Enter') chatSend.click(); });
+
+// ========================== Touch Coordinates ==========================
+window.touchX=0; window.touchY=0; window.touching=false;
+renderer.domElement.addEventListener('touchstart',e=>{
+  window.touching=true;
+  window.touchX=e.touches[0].clientX;
+  window.touchY=e.touches[0].clientY;
+});
+renderer.domElement.addEventListener('touchmove',e=>{
+  window.touching=true;
+  window.touchX=e.touches[0].clientX;
+  window.touchY=e.touches[0].clientY;
+});
+
+</script>
+</body>
+</html>
